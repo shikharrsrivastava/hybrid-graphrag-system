@@ -1,143 +1,122 @@
-# Installation and Setup Guide
+# Installation and Setup
 
-This guide walks you through setting up and running the **Hybrid GraphRAG Engine** on local hardware.
+## 1. Requirements
 
----
+- Python 3.10 or later (`pyproject.toml` declares `requires-python = ">=3.10"`).
+- [Ollama](https://ollama.com/) for local language-model and embedding inference.
+- Disk space for dependencies, the selected model files, and persisted knowledge bases.
+- Memory depends on the chosen models and corpus size. The documented development environment used an Apple M2 with 16 GB unified memory; that is an observed setup, not a guaranteed minimum for every workload.
 
-## 1. System & Hardware Requirements
+The repository declares compatible dependency ranges in `pyproject.toml`; it does not currently include a fully pinned lockfile.
 
-The Hybrid GraphRAG Engine is optimized to run completely offline on local consumer hardware without remote API fees.
+## 2. Install Ollama and pull models
 
-### Recommended Specifications
-| Component | Minimum | Recommended | Tested Configuration |
-| :--- | :--- | :--- | :--- |
-| **Operating System** | macOS 13+ (Ventura), Linux (Ubuntu 22.04+), Windows (WSL2) | macOS Sonoma / Sequoia | macOS Sequoia (Darwin 24.x) |
-| **Processor (CPU)** | 4-core x86_64 or Apple Silicon (M1) | Apple Silicon (M1/M2/M3 Pro/Max) | Apple M2 (8-core CPU) |
-| **RAM (Unified Memory)** | 8 GB | 16 GB unified RAM | 16 GB Unified Memory |
-| **Storage (SSD)** | 10 GB free space | 25 GB free NVMe SSD | ~80 GB free SSD |
-| **GPU / Acceleration** | CPU fallback supported | Metal (Apple Silicon) or CUDA (NVIDIA) | Apple Metal Performance Shaders |
+Install Ollama using the instructions for your operating system at [ollama.com/download](https://ollama.com/download).
 
----
+Pull the models referenced by the default configuration:
 
-## 2. Ollama & Local Model Setup
-
-The system utilizes [Ollama](https://ollama.com/) as its offline inference engine.
-
-### Step 2.1: Install Ollama
-- **macOS**: Download from [ollama.com/download/mac](https://ollama.com/download/mac) or install via Homebrew:
-  ```bash
-  brew install --cask ollama
-  ```
-- **Linux**:
-  ```bash
-  curl -fsSL https://ollama.com/install.sh | sh
-  ```
-- **Windows**: Download installer from [ollama.com/download/windows](https://ollama.com/download/windows).
-
-### Step 2.2: Start the Ollama Daemon
-Ensure Ollama is running and listening on port `11434`:
-```bash
-ollama serve
-```
-
-### Step 2.3: Pull Required Local Models
-Pull the primary reasoning LLM, embedding model, and optional high-capacity LLM:
-```bash
-# Primary Reasoning & Extraction LLM (3.4 GB)
+~~~bash
 ollama pull gemma3:4b
-
-# Dense 768-dimensional Vector Embeddings (621 MB)
 ollama pull embeddinggemma:latest
+~~~
 
-# High-Capacity Alternative LLM (Optional, 4.7 GB)
+Optional alternative generation model used in the archived comparison:
+
+~~~bash
 ollama pull qwen2.5:7b
-```
+~~~
 
-Verify the downloaded models:
-```bash
+Check what is installed:
+
+~~~bash
 ollama list
-```
-Expected output:
-```
-NAME                     ID              SIZE      MODIFIED
-gemma3:4b                68ceab7e468a    3.4 GB    ...
-embeddinggemma:latest    85462619ee72    621 MB    ...
-qwen2.5:7b               845dbda0ea48    4.7 GB    ...
-```
+~~~
 
----
+Model tags can change over time. For a reproducible experiment, record the model digest shown by your local Ollama installation and the Ollama version.
 
-## 3. Python Environment & Package Installation
+## 3. Clone and install
 
-The project requires Python **3.10 through 3.13** (tested extensively on Python 3.13.7).
-
-### Step 3.1: Clone the Repository
-```bash
-git clone https://github.com/shikhar-srivastava/hybrid-graphrag-system.git
+~~~bash
+git clone https://github.com/shikharrsrivastava/hybrid-graphrag-system.git
 cd hybrid-graphrag-system
-```
 
-### Step 3.2: Create and Activate a Virtual Environment
-```bash
 python3 -m venv .venv
 source .venv/bin/activate
-```
 
-### Step 3.3: Install the Package in Editable Mode
-Install `hybrid-graphrag` and its dependencies:
-```bash
-pip install -e .
-```
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+~~~
 
-To install development and testing dependencies:
-```bash
-pip install -e ".[dev]"
-```
+To install runtime dependencies only:
 
----
+~~~bash
+python -m pip install -e .
+~~~
 
-## 4. Verification & Testing
+## 4. Start Ollama
 
-Verify that the installation is complete and healthy.
+If the Ollama desktop application is not already running, start the service:
 
-### Step 4.1: Run the Automated Test Suite
-Execute pytest across the comprehensive test suite:
-```bash
-pytest
-```
-All unit, integration, and regression tests should pass:
-```
-============================== 101 passed in 4.5s ===============================
-```
+~~~bash
+ollama serve
+~~~
 
-### Step 4.2: Execute the End-to-End Quickstart
-Run the self-contained quickstart script:
-```bash
+The default configuration expects the Ollama API at `http://localhost:11434`. Change `ollama.base_url` in your configuration if your service uses a different address.
+
+## 5. Verify installation
+
+Run the offline/unit/integration test suite:
+
+~~~bash
+python -m pytest -q
+~~~
+
+Record the actual summary from your machine. The repository's test count can change over time; this guide intentionally does not hard-code a pass count.
+
+Run the public API quickstart:
+
+~~~bash
 python examples/quickstart.py
-```
-This script initializes an isolated knowledge base, indexes sample multi-domain documents, performs a hybrid query, and displays structured citations and answers.
+~~~
 
----
+The quickstart creates temporary sample documents, indexes them, performs a query, and reopens the persisted knowledge base. It needs a working Ollama service and the configured models.
 
-## 5. Troubleshooting & FAQ
+For a precomputed walkthrough that does not run new model inference:
 
-### Issue: `Connection refused on localhost:11434`
-- **Cause**: The Ollama service is not running.
-- **Resolution**: Run `ollama serve` in a separate terminal window, or launch the Ollama desktop app.
+~~~bash
+python experiments/demo/demo.py
+~~~
 
-### Issue: `OutOfMemoryError` or High Latency on Apple Silicon
-- **Cause**: Running multiple large models concurrently or low unified memory headroom.
-- **Resolution**:
-  - Use `gemma3:4b` (3.4 GB footprint) instead of larger 7B models.
-  - Set `OLLAMA_NUM_PARALLEL=1` to prevent concurrent model allocations.
+For a live demo through the engine:
 
-### Issue: `igraph` C Compilation Failure on Linux
-- **Cause**: Missing C compilation toolchain or development headers.
-- **Resolution**:
-  ```bash
-  sudo apt-get update && sudo apt-get install -y build-essential python3-dev
-  ```
+~~~bash
+python experiments/demo/demo.py --live
+~~~
 
-### Issue: ChromaDB Database Lock or Permission Error
-- **Cause**: Multiple processes writing to the same knowledge base directory concurrently.
-- **Resolution**: Ensure each knowledge base has a unique `kb_id` and is accessed by one writer at a time.
+## 6. Configuration
+
+Start with:
+
+- `configs/default.yaml` for model, chunking, entity-resolution, Leiden, and retrieval defaults.
+- `configs/domains/academic.yaml` for the example academic ontology.
+- `configs/domains/company.yaml`, `legal.yaml`, and `medical_research.yaml` for other domain-specific schemas.
+
+Use the domain ontology that best matches your documents. Ontology constraints directly affect which extracted relationships can enter the graph.
+
+## 7. Troubleshooting
+
+### Connection refused at localhost:11434
+
+Ensure Ollama is running and that `ollama list` shows the required models.
+
+### High latency or memory pressure
+
+Use the smaller configured model first, avoid running several local models concurrently, and reduce the amount of evidence placed into the answer-generation context. Model size alone does not determine runtime; context length and model warm-up matter too.
+
+### ChromaDB locking or permission errors
+
+Avoid concurrent writers to the same persisted knowledge base. Give separate jobs distinct `kb_id` values and knowledge-base directories.
+
+### Scanned PDFs
+
+The text ingestion path cannot extract text from image-only scans. Run OCR before ingestion.
