@@ -1,103 +1,118 @@
-# HotpotQA Multi-Hop Pilot Evaluation Report
+# HotpotQA Development-Set Pilot: Evaluation Report
 
-## 1. Executive Summary & Evaluation Protocol
+## 1. Scope and claim boundary
 
-This report provides the full benchmark evaluation of the **Hybrid GraphRAG Engine** on the **HotpotQA Multi-Hop Benchmark**.
+This report documents an archived **10-question pilot** drawn from the HotpotQA development set. It is not a run over the full HotpotQA benchmark and should not be cited as a leaderboard result or as an estimate of generalisation to unseen benchmark questions.
 
-### Evaluation Methodology
-- **Dataset Sample**: 10 diverse questions deterministically sampled from the HotpotQA dev split:
-  - 5 Comparison questions (demonyms, occupations, locations, selection).
-  - 5 Bridge multi-hop questions (albums, record labels, presidential terms, creative works, institutions).
-- **Corpus Isolation**:
-  - Question 2 reuses the pre-existing 10-document knowledge base as a strict regression control (`5a8b57f25542995d1e6f1371`).
-  - The remaining 9 questions were indexed into 9 independent, isolated knowledge bases, each containing exactly their 10 candidate context documents.
-  - Zero cross-corpus contamination or data sharing across knowledge bases.
-- **Query Configuration**:
-  - Public Python API: `HybridGraphRAG.from_existing(kb_dir)`.
-  - Mode: `hybrid` (Reciprocal Rank Fusion $k=60$ combining `igraph` BFS traversal and `ChromaDB` dense vector retrieval).
-  - Exactly one query per question with zero cherry-picking.
+The 10-question sample contains:
+- **9 independent evaluation questions**: five bridge questions and four comparison questions.
+- **1 regression-control question** (Q2): reuses a previously indexed knowledge base and is excluded from the independent aggregate.
 
----
+The machine-readable source of the final figures is `experiments/hotpotqa/pilot_10_results_v3.json`. The sample manifest is `experiments/hotpotqa/pilot_10_manifest.json`.
 
-## 2. Iterative Benchmark Progression (V1 $\to$ V2 $\to$ V3)
+## 2. Evaluation setup
 
-The evaluation was executed across three iterative milestones:
+- Dataset: selected questions from the HotpotQA development split.
+- Contexts: the candidate context documents for each question; each independent question is indexed in its own knowledge base.
+- Query interface: `HybridGraphRAG.from_existing(...)`.
+- Retrieval mode: `hybrid`.
+- Pipeline: query planning, graph/vector hybrid retrieval, context assembly, and answer generation.
+- Repeated evaluation: one recorded run per question in the archived V3 result.
+- Regression control: Q2 reopens the previously indexed knowledge base rather than rebuilding a new independent knowledge base.
 
-| Metric | Pilot V1 (Baseline) | Pilot V2 (Stabilised) | Pilot V3 (Final RC) |
-| :--- | :--- | :--- | :--- |
-| **Independent Questions EM (9 KBs)** | 55.6% (5/9) | 66.7% (6/9) | **100.0% (9/9)** |
-| **Independent Questions Token F1** | 0.655 | 0.762 | **1.000** |
-| **Supporting Doc Recall@2** | 100.0% | 100.0% | **100.0%** |
-| **Supporting Doc Recall@5** | 100.0% | 100.0% | **100.0%** |
-| **Citation Precision** | 100.0% | 100.0% | **100.0%** |
-| **Citation Question Coverage** | 77.8% | 100.0% | **100.0%** |
-| **Total Query Latency (Mean)** | ~54.2 s | ~48.7 s | **52.4 s (Median: 42.2 s)** |
-| **Q2 Control EM / F1** | 1.0 / 1.0 | 1.0 / 1.0 | **1.0 / 1.0** |
+The archived run records the result of one configuration and one small sample. The question sample is selected, not a random full-benchmark evaluation. The results therefore establish only what happened on these questions under this configuration.
 
-### Milestone Analysis
-- **V1 (Initial Pilot)**:
-  - Identified 4 systematic defects: selection questions erroneously classified as boolean comparisons, strict string matching failing on "opera composer" vs "composer", neighborhood granularity confusion causing unnecessary abstention, and rigid Pydantic validation requiring non-null entity IDs for grounded phrases.
-- **V2 (Stabilisation)**:
-  - Implemented Fixes 1–4: nullable entity IDs, explicit intent separation for selection queries, evidence-grounded occupational matching, and hierarchical location granularity.
-  - Slashed abstentions to zero across all valid questions.
-  - Diagnosed remaining 3 failures: Q1 missing post-nominal title `DSC`, Q6 jumping to distractor `Madtown` on year 2014, and Q7 stopping at intermediate bridge entity `Nixon`.
-- **V3 (Final Release Candidate)**:
-  - Grounded post-nominal title preservation appended `DSC` to `Robert Erskine Childers`.
-  - Multi-hop bridge instructions guided the generation model to trace the ultimate requested attribute and ignore superficial year distractors.
-  - Achieved **9/9 EM (100%)** on independent evaluation questions.
+## 3. V1 → V2 → V3 progression
 
----
+The archived result files report the following independent-question answer metrics:
 
-## 3. Comprehensive Per-Question Results (Pilot V3)
+| Metric | V1 | V2 | V3 |
+|---|---:|---:|---:|
+| Independent questions completed | 9 | 9 | 9 |
+| Exact Match | 2/9 (0.222) | 6/9 (0.667) | 9/9 (1.000) |
+| Token F1 | 0.222 | 0.762 | 1.000 |
+| Mean supporting-document Recall@2 | 1.000 | 1.000 | 1.000 |
+| Mean supporting-document Recall@5 | 1.000 | 1.000 | 1.000 |
+| Mean query latency | 96.57 s | 50.97 s | 52.40 s |
+| Median query latency | 93.05 s | 51.88 s | 42.16 s |
 
-| # | Question ID | Type | Question Text | Gold Answer | Canonical Answer | EM | F1 | Recall@2 | Valid Citations |
-| :---: | :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
-| **1** | `5a813372` | Comp | Which writer was from England, Henry Roth or Robert Erskine Childers? | Robert Erskine Childers DSC | Robert Erskine Childers DSC | **1** | **1.000** | 1.0 | 2/2 |
-| **2** | `5a8b57f2` *(Control)* | Comp | Were Scott Derrickson and Ed Wood of the same nationality? | yes | yes | **1** | **1.000** | 1.0 | 2/2 |
-| **3** | `5ab29c24` | Comp | Are Giuseppe Verdi and Ambroise Thomas both Opera composers ? | yes | yes | **1** | **1.000** | 1.0 | 2/2 |
-| **4** | `5adbf0a2` | Comp | Are the Laleli Mosque and Esma Sultan Mansion located in the same neighborhood? | no | no | **1** | **1.000** | 1.0 | 2/2 |
-| **5** | `5a8db19d` | Comp | Are both The New Seekers and The Tremeloes from London? | yes | yes | **1** | **1.000** | 1.0 | 2/2 |
-| **6** | `5abd9452` | Bridge | 2014 S/S is the debut album of a South Korean boy group that was formed by who? | YG Entertainment | YG Entertainment | **1** | **1.000** | 1.0 | 2/2 |
-| **7** | `5ae0d4c9` | Bridge | Roger O. Egeberg was Assistant Secretary ... during the administration of a president that served during what years? | 1969 until 1974 | 1969 until 1974 | **1** | **1.000** | 1.0 | 2/2 |
-| **8** | `5a8e3ea9` | Bridge | The director of the romantic comedy "Big Stone Gap" is based in what New York city? | Greenwich Village, New York City | Greenwich Village, New York City | **1** | **1.000** | 1.0 | 1/1 |
-| **9** | `5a85ea09` | Bridge | What science fantasy young adult series ... was adapted into a TV series? | Animorphs | Animorphs | **1** | **1.000** | 1.0 | 1/1 |
-| **10** | `5a877e5d` | Bridge | Who is the screenwriter that wrote a film that David Duchovny stars in? | Don Jakoby | Don Jakoby | **1** | **1.000** | 1.0 | 1/1 |
+These are successive engineering iterations over the same small question set, not three independent test sets. V3 should be interpreted as the final result on this development pilot after iterative fixes, not as an unbiased held-out estimate.
 
----
+## 4. V3 aggregate results
 
-## 4. Aggregate Benchmark Metrics (Independent 9 Questions)
+The V3 machine-readable report records:
 
-```json
-{
-  "benchmark_summary": {
-    "sample_size": 9,
-    "completed_count": 9,
-    "evaluation_mode": "hybrid",
-    "exact_match_score": 1.0,
-    "token_f1_score": 1.0,
-    "abstention_rate": 0.0,
-    "supporting_doc_recall_at_2": 1.0,
-    "supporting_doc_recall_at_5": 1.0,
-    "complete_supporting_documents_at_2": 1.0,
-    "complete_supporting_documents_at_5": 1.0,
-    "citation_precision": 1.0,
-    "citation_validity_rate": 1.0,
-    "citation_gold_coverage": 0.8889,
-    "total_emitted_citations": 16,
-    "total_valid_citations": 16,
-    "mean_query_latency_seconds": 52.40,
-    "median_query_latency_seconds": 42.16,
-    "total_pilot_wallclock_seconds": 509.98
-  }
-}
-```
+| Metric | Result |
+|---|---:|
+| Independent questions | 9 |
+| Completed / failed | 9 / 0 |
+| Exact Match | 9/9 (1.000) |
+| Token F1 | 1.000 |
+| Abstention rate | 0% |
+| Mean supporting-document Recall@2 | 1.000 |
+| Mean supporting-document Recall@5 | 1.000 |
+| Complete supporting-document coverage at 2 / 5 | 9/9 / 9/9 |
+| Total emitted citations | 16 |
+| Valid emitted citations | 16/16 (100%) |
+| Questions with citation coverage | 9/9 |
+| Mean gold supporting-document coverage by citations | 0.8889 |
+| Mean query latency | 52.40 s |
+| Median query latency | 42.16 s |
+| Total query duration across 9 questions | 471.61 s |
 
----
+### Citation terminology
 
-## 5. Separate Regression Control Reporting (Question 2)
+Three distinct quantities must not be conflated:
 
-Question 2 (`5a8b57f25542995d1e6f1371`: *"Were Scott Derrickson and Ed Wood of the same nationality?"*) served as a continuous regression control against our previously indexed knowledge base:
-- **Baseline Result**: `canonical_answer: "yes"`, EM: 1, F1: 1.0000, Citations: `[D002_C0000, D005_C0000]`.
-- **Pilot V2 Result**: `canonical_answer: "yes"`, EM: 1, F1: 1.0000, Citations: `[D002_C0000, D005_C0000]`.
-- **Pilot V3 Result**: `canonical_answer: "yes"`, EM: 1, F1: 1.0000, Citations: `[D002_C0000, D005_C0000]`.
-- **Conclusion**: Reopening pre-existing knowledge bases preserved 100% semantic and citation stability with zero regression.
+1. **Citation validity / precision among emitted citations:** all 16 emitted citations passed the run's source-chunk validity check (16/16).
+2. **Citation question coverage:** every one of the nine questions had at least one citation.
+3. **Gold supporting-document coverage by citations:** averaged 88.9%. Some answers cited only part of the gold supporting-document set, even though retrieval contained all gold supporting documents in the top results.
+
+Thus, "100% citation precision" does **not** mean every gold supporting document was cited.
+
+## 5. Per-question V3 results
+
+The regression-control Q2 is intentionally excluded from this table.
+
+| ID (prefix) | Type | Gold answer | V3 canonical answer | EM | Valid citations |
+|---|---|---|---|---:|---:|
+| `5a813372` | Comparison | Robert Erskine Childers DSC | Robert Erskine Childers DSC | 1 | 2/2 |
+| `5ab29c24` | Comparison | yes | yes | 1 | 2/2 |
+| `5a8db19d` | Comparison | yes | yes | 1 | 2/2 |
+| `5adbf0a2` | Comparison | no | no | 1 | 2/2 |
+| `5abd9452` | Bridge | YG Entertainment | YG Entertainment | 1 | 1/1 |
+| `5ae0d4c9` | Bridge | 1969 until 1974 | 1969 until 1974 | 1 | 2/2 |
+| `5a8e3ea9` | Bridge | Greenwich Village, New York City | Greenwich Village, New York City | 1 | 1/1 |
+| `5a85ea09` | Bridge | Animorphs | Animorphs | 1 | 2/2 |
+| `5a877e5d` | Bridge | Don Jakoby | Don Jakoby | 1 | 2/2 |
+
+The row-level answers and citation records are stored in `experiments/hotpotqa/pilot_10_results_v3.json`.
+
+## 6. Regression-control question
+
+Q2 (`5a8b57f25542995d1e6f1371`, "Were Scott Derrickson and Ed Wood of the same nationality?") was run against a pre-existing knowledge base. Its V3 output was `yes`, with two valid citations. This was useful as a regression check that reopening a persisted knowledge base continued to work. It is not an independent question-level indexing run and is not included in the 9-question metrics.
+
+## 7. Interpretation
+
+The strongest supported conclusion is:
+
+> On this selected nine-question development pilot, the V3 configuration answered all nine questions exactly, retrieved both gold supporting documents within the top two results for every question, and emitted 16 citations that all passed the run's citation-validity check.
+
+The result does **not** show:
+- 100% accuracy on the full HotpotQA dataset;
+- statistically reliable generalisation to unseen questions;
+- superiority over current GraphRAG or dense-retrieval baselines;
+- full semantic entailment for every citation; or
+- production readiness.
+
+The V1–V3 progression is useful engineering evidence that the observed errors on this sample were reduced. Since the same sample informed iterative changes, a held-out evaluation is necessary before making broader performance claims.
+
+## 8. Reproduction and related artifacts
+
+The archived run can be inspected directly in:
+
+- `experiments/hotpotqa/pilot_10_results_v3.json`
+- `experiments/hotpotqa/pilot_10_manifest.json`
+- `experiments/hotpotqa/pilot_10_run_state.json`
+
+For current commands, environment capture, live-model reruns, and the current diagnostic runner, see [REPRODUCIBILITY.md](REPRODUCIBILITY.md). The current runner does not claim to regenerate the archived V1/V2/V3 files byte-for-byte.
