@@ -1,182 +1,248 @@
 # Hybrid GraphRAG Engine
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Ollama](https://img.shields.io/badge/Powered%20by-Ollama-black.svg)](https://ollama.com/)
-[![Code Style: Black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+A research-oriented implementation of **hybrid Graph Retrieval-Augmented Generation (GraphRAG)**. It combines ontology-guided information extraction, conservative entity resolution, a directed knowledge graph, dense vector retrieval, Leiden community detection, and evidence-grounded answer generation.
 
-A production-grade, offline-first **Hybrid GraphRAG** (Graph Retrieval-Augmented Generation) engine running 100% locally on Apple Silicon and standard workstations via **Ollama**.
+The default stack runs locally through [Ollama](https://ollama.com/), with [EmbeddingGemma](https://ollama.com/library/embeddinggemma) for dense embeddings and [ChromaDB](https://docs.trychroma.com/) plus [python-igraph](https://igraph.org/python/) for retrieval and graph operations.
 
-The system unites the structural, multi-hop reasoning capabilities of directed property knowledge graphs with the semantic coverage of dense vector retrieval and hierarchical Leiden community detection—fused mathematically through **Reciprocal Rank Fusion (RRF $k=60$)** and grounded by deterministic verification engines.
+> **Project status:** This is an experimental research/engineering implementation, not a production-certified system. Benchmark numbers below are small-sample results and should be interpreted within their stated evaluation scope.
 
----
+## What it implements
 
-## 🌟 Key Capabilities
+- **Document ingestion:** PDF, Markdown, and plain-text input; deterministic document ordering, page provenance, and boundary-aware chunking.
+- **Structured extraction:** Local LLM-based entity and relationship extraction with Pydantic validation, ontology constraints, evidence-quote checks, and polarity handling.
+- **Entity resolution:** Name normalization and alias/person-name rules, embedding-based candidate discovery, and optional LLM verification for ambiguous candidates.
+- **Knowledge graph:** Directed igraph multigraph preserving relation types and source-chunk provenance.
+- **Vector indexing:** ChromaDB collections for source chunks, entity descriptions, and community reports.
+- **Community detection:** Leiden clustering over an undirected projection of the directed graph, weighted by distinct supporting chunks.
+- **Hybrid retrieval:** Query planning, graph traversal, dense retrieval, community evidence, evidence de-duplication, and Reciprocal Rank Fusion (RRF).
+- **Grounded answers:** Structured answer output, canonical answers, abstention metadata, and citations linked to retrieved source chunks.
+- **Knowledge-base isolation:** Separate persisted stores and graph state under each knowledge-base ID (kb_id).
 
-- **100% Offline & Cost-Free**: Operates locally with zero external API calls or fees using **Ollama**:
-  - **Reasoning & Synthesis**: `gemma3:4b` (3.4 GB) or `qwen2.5:7b` (4.7 GB).
-  - **Dense Embeddings**: `embeddinggemma:latest` (768-dimensional dense representations, 621 MB).
-- **Directed Property Multigraphs (`igraph`)**: C-backed in-memory directed multigraph preserving distinct relation types, edge attributes, and provenance chunk linkages.
-- **Hierarchical Leiden Community Detection**: Unmutated undirected graph projection with distinct chunk weights (`RBConfigurationVertexPartition`, `resolution=1.0`, `seed=42`) featuring a deterministic singleton fast-path (slashing community refresh latency by 74%).
-- **Mathematical Hybrid Fusion (RRF)**: Reciprocal Rank Fusion ($k=60$) with deterministic tie-breaking prioritizing graph-grounded evidence.
-- **Deterministic Comparative & Multi-Hop Reasoning**:
-  - Distinguishes entity selection ("Which of A or B was...") from Boolean comparisons ("Are A and B both...").
-  - Grounded post-nominal title preservation (e.g. *DSC*, *Jr.*, *OBE*).
-  - Location granularity differentiation (neighborhoods vs. cities vs. countries).
-  - Traverses multi-hop bridges to ultimate target attributes while filtering distractors.
-- **100% Citation Precision**: Verifiable inline citations `[D002_C0000]` validated against source text chunks.
-- **Strict Multi-Tenant Knowledge Base Isolation**: Physical separation of storage, vector indices, and graph snapshots per `kb_id`.
+## Architecture at a glance
 
----
-
-## 🏗️ Architecture Overview
-
-```mermaid
-flowchart LR
-    subgraph Ingestion ["1. Offline Ingestion"]
-        Docs["Raw Documents"] --> Chunker["Boundary-Aware Chunker"]
-        Chunker --> Extraction["Ontology-Bound Extraction (gemma3:4b)"]
-        Extraction --> Resolution["5-Step Conservative Resolution"]
-        Resolution --> Graph["igraph Directed Multigraph"]
-        Resolution --> VectorStore["ChromaDB Collections"]
-        Graph --> Leiden["Leiden Community Detection"]
-        Leiden --> Reports["Hierarchical Community Reports"]
+~~~mermaid
+flowchart TB
+    subgraph Indexing["Offline indexing"]
+      A["PDF / Markdown / text"] --> B["Load, normalize and chunk"]
+      B --> C["Entity and relation extraction"]
+      C --> D["Schema, evidence and ontology validation"]
+      D --> E["Conservative entity resolution"]
+      E --> F["Canonical entities and relationships"]
+      F --> G["Directed igraph multigraph"]
+      B --> H["Chunk embeddings"]
+      E --> I["Entity-description embeddings"]
+      G --> J["Undirected projection for Leiden"]
+      J --> K["Community reports"]
+      H --> L["ChromaDB"]
+      I --> L
+      K --> L
+      F --> M["JSONL document store"]
+      G --> M
     end
 
-    subgraph Query ["2. Online Hybrid Query"]
-        UserQ["User Question"] --> Planner["Query Planner (Intent & Seeds)"]
-        Planner --> BFS["Directed Graph Traversal (max_hops=3)"]
-        UserQ --> Dense["ChromaDB Vector Retrieval"]
-        Planner --> Comm["Leiden Community Retrieval"]
-        BFS & Dense & Comm --> RRF["Reciprocal Rank Fusion (k=60)"]
-        RRF --> Context["Context Budgeting (12,000 chars)"]
-        Context --> GroundedGen["Grounded Generation & Citation Verification"]
-        GroundedGen --> Output["Structured QueryResult"]
+    subgraph Query["Online query"]
+      Q["Question"] --> P["Query planner"]
+      P --> S["Seed resolution and graph traversal"]
+      Q --> V["Dense vector retrieval"]
+      Q --> C2["Community retrieval"]
+      S --> X["Merge evidence by chunk ID"]
+      V --> X
+      C2 --> X
+      X --> R["RRF over graph and vector ranks"]
+      R --> CTX["Context builder"]
+      CTX --> GEN["Grounded answer generation"]
+      GEN --> OUT["Answer, abstention and citations"]
     end
-```
+~~~
 
-For complete specifications and architectural data flows, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [the architecture document](docs/architecture.md) for component responsibilities, data flow, resolution thresholds, storage, and implementation caveats.
 
----
+## Installation
 
-## ⚡ Quickstart
+### Requirements
 
-### 1. Prerequisites
-- **Python**: 3.10 to 3.13 (tested on 3.13.7)
-- **Ollama**: [ollama.com](https://ollama.com/)
+- Python 3.10 or later (the project classifiers include Python 3.10–3.13).
+- [Ollama](https://ollama.com/) running locally.
+- Sufficient RAM for the selected local language and embedding models. The documented development setup used an Apple M2 with 16 GB unified memory; your latency and memory use will vary.
 
-Pull the local models:
-```bash
+Install the Ollama models used by the default configuration:
+
+~~~bash
 ollama pull gemma3:4b
 ollama pull embeddinggemma:latest
-```
+~~~
 
-### 2. Installation
-```bash
-git clone https://github.com/shikhar-srivastava/hybrid-graphrag-system.git
+Clone the repository and install the package:
+
+~~~bash
+git clone https://github.com/shikharrsrivastava/hybrid-graphrag-system.git
 cd hybrid-graphrag-system
 
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e .
-```
 
-### 3. Basic Python API Usage
-```python
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+~~~
+
+Start the Ollama service in a separate terminal if it is not already running:
+
+~~~bash
+ollama serve
+~~~
+
+The dependency declarations use compatible version ranges rather than a fully pinned lockfile. For a reproducible experiment, record the resolved Python packages and exact Ollama model versions/digests alongside the run.
+
+## Quickstart: Python API
+
+Use a domain configuration that matches your corpus. The example below uses the academic ontology; change it for another domain as appropriate.
+
+~~~python
 from hybrid_graphrag import HybridGraphRAG
 
-# Initialize an isolated knowledge base
-with HybridGraphRAG.from_config("configs/default.yaml", kb_id="research_kb") as engine:
-    # 1. Ingest documents
-    engine.ingest("./sample_documents", rebuild=True)
+with HybridGraphRAG.from_config(
+    "configs/domains/academic.yaml",
+    kb_id="research_kb",
+) as rag:
+    # Index a directory containing PDF, Markdown or text documents.
+    index_stats = rag.ingest("./data/my_documents", rebuild=True)
+    print("Indexed:", index_stats)
 
-    # 2. Query with hybrid retrieval
-    result = engine.query(
-        question="Which writer was from England, Henry Roth or Robert Erskine Childers?",
-        mode="hybrid"
+    result = rag.query(
+        "Which researchers are associated with the project?",
+        mode="hybrid",
     )
 
-    # 3. Access verified answer and citations
-    print(f"Canonical Answer: {result.canonical_answer}")
-    print(f"Answer: {result.answer}\n")
-    for c in result.citations:
-        print(f"[{c.chunk_id}] {c.filename} (p.{c.page_numbers}): {c.text_snippet}")
-```
+    print("Answer:", result.answer)
+    print("Canonical answer:", result.canonical_answer)
+    print("Abstained:", result.abstained)
 
-### 4. Reopening an Existing Knowledge Base (Zero Re-Indexing)
-```python
-from hybrid_graphrag import HybridGraphRAG
+    for citation in result.citations:
+        print(
+            citation.chunk_id,
+            citation.filename,
+            citation.page_numbers,
+        )
+~~~
 
-with HybridGraphRAG.from_existing("knowledge_bases/research_kb") as engine:
-    result = engine.query("What were the main conclusions?", mode="hybrid")
-    print(result.answer)
-```
+The public facade is hybrid_graphrag.HybridGraphRAG. It provides from_config, from_existing, ingest, query, get_kb_stats, and lifecycle methods. See [the public API reference](docs/PUBLIC_API.md).
 
----
+## Retrieval modes
 
-## 📊 HotpotQA Multi-Hop Benchmark Results
+| Mode | Retrieval behaviour |
+|---|---|
+| hybrid | Uses the planner's intent to select graph, vector, and/or community evidence. |
+| vector_only | Dense retrieval over indexed text chunks. |
+| graph_only | Seed resolution followed by directed graph traversal. |
+| community_aware | Community reports plus dense text evidence. |
 
-The engine was evaluated on the **HotpotQA Multi-Hop Benchmark** across 10 independent, isolated knowledge bases:
+**RRF implementation detail:** the current reranker calculates RRF from graph rank and vector rank. Community-derived evidence is included in the merged candidate set with its provenance, but the current score does not add a separate community-rank term. This distinction is documented rather than describing the implementation as three-way rank fusion.
 
-| Metric | Result | Benchmark Definition |
-| :--- | :--- | :--- |
-| **Supporting Doc Recall@2** | **100.0%** | Both gold supporting documents retrieved in top 2 positions |
-| **Supporting Doc Recall@5** | **100.0%** | Complete supporting context present in top 5 chunks |
-| **Citation Precision** | **100.0%** | Validated against retrieved source text chunks |
-| **Citation Question Coverage** | **100.0%** | Every answered question includes verifiable citations |
-| **Exact Match (EM)** | **1.000 (100%)** | On independent evaluation questions |
-| **Token F1** | **1.000 (100%)** | Over normalized canonical answer tokens |
-| **Community Refresh Fast-Path** | **171.5s** | Slashed community update time by 74% (vs 661s baseline) |
+## Evaluation snapshot
 
----
+The repository contains several evaluation tracks. These figures are **not** a full-scale or official HotpotQA benchmark result.
 
-## 📁 Repository Structure
+### HotpotQA development-set pilot
 
-```
+The archived V3 report covers **9 independent questions** from a small, selected HotpotQA development-set sample. One additional question was reused as a regression control against a previously indexed knowledge base; it is not part of the 9-question independent aggregate.
+
+| Metric | Archived V3 pilot result |
+|---|---:|
+| Exact Match | 9/9 (1.000) |
+| Token F1 | 1.000 |
+| Supporting-document Recall@2 / Recall@5 | 1.000 / 1.000 |
+| Complete supporting evidence at 2 / 5 | 1.000 / 1.000 |
+| Emitted citations validated | 16/16 (100%) |
+| Questions with citation coverage | 9/9 (100%) |
+| Mean gold supporting-document coverage | 88.9% |
+| Mean / median query latency | 52.4 s / 42.2 s |
+
+Citation precision and gold-support coverage are different: all emitted citations in this pilot were valid, but the cited material covered 88.9% of the gold supporting documents on average. The result is a small pilot, not evidence of 100% accuracy on HotpotQA generally. See [the full evaluation report](docs/HOTPOTQA_EVALUATION.md) and archived run data under experiments/hotpotqa/.
+
+### Separate model-generation comparison
+
+A separate controlled comparison on 9 questions, using frozen retrieved evidence, reports Gemma 3 4B at 8/9 EM (0.889) and Qwen 2.5 7B at 7/9 EM (0.778). Mean generation latency was 34.8 s and 84.4 s respectively in that run. This is a different protocol from the end-to-end V3 pilot; see [the model evaluation report](docs/MODEL_EVALUATION.md).
+
+For reproduction instructions and caveats about the archived runs, see [Evaluation and Reproducibility](docs/REPRODUCIBILITY.md).
+
+## Repository layout
+
+~~~text
 hybrid-graphrag-system/
-├── hybrid_graphrag/             # Clean public Python API facade
-│   ├── __init__.py              # Facade exports
-│   ├── api.py                   # HybridGraphRAG class
-│   ├── models.py                # QueryResult and Citation models
-│   └── exceptions.py            # Public exception hierarchy
-├── src/                         # Core engine architecture
-│   ├── core/                    # Interfaces, configuration, and data models
-│   ├── ingestion/               # PDF loading, boundary chunking, document store
-│   ├── extraction/              # Ontology-constrained entity and relation extraction
-│   ├── resolution/              # Conservative 5-step entity resolution
-│   ├── indexing/                # igraph multigraph construction and validation
-│   ├── community/               # Leiden clustering and grounded summarization
-│   ├── retrieval/               # Traversal, vector search, RRF fusion, context builder
-│   ├── generation/              # Deterministic comparative reasoning & answer generator
-│   └── engine.py                # Internal engine coordinator
-├── configs/                     # Base and domain configurations (academic, legal, etc.)
-├── docs/                        # Comprehensive documentation suite
-│   ├── ARCHITECTURE.md          # In-depth system architecture with 4 Mermaid diagrams
-│   ├── INSTALLATION.md          # Setup and hardware configuration guide
-│   ├── PUBLIC_API.md            # Complete Python API reference
-│   ├── MODEL_EVALUATION.md      # Gemma 3 4B vs Qwen 2.5 7B empirical comparison
-│   ├── PERFORMANCE_REPORT.md    # Indexing and query latency benchmarks
-│   ├── KNOWN_LIMITATIONS.md     # Technical assessment and scaling boundaries
-│   └── LINKEDIN_POST.md         # Professional presentation and launch post
-├── examples/                    # Standalone quickstart examples
-│   └── quickstart.py            # Self-contained runnable script
-├── tests/                       # Comprehensive test suite (112+ tests)
-├── pyproject.toml               # Modern standard packaging configuration
-└── README.md                    # This document
-```
+├── hybrid_graphrag/          # Public Python API and result models
+├── src/
+│   ├── core/                 # Config, ontology, interfaces and data models
+│   ├── ingestion/            # PDF loading and deterministic chunking
+│   ├── extraction/           # Entity/relation extraction and schemas
+│   ├── resolution/           # Canonical entity resolution
+│   ├── embeddings/            # Ollama embedding service
+│   ├── graph/                # Graph construction, validation and traversal
+│   ├── communities/          # Leiden community report generation
+│   ├── retrieval/            # Planning, graph/vector/community retrieval, RRF
+│   ├── generation/            # Grounded answer generation
+│   ├── storage/               # JSONL document store and ChromaDB
+│   └── engine.py              # Pipeline orchestration
+├── configs/                   # Default and domain-specific configurations
+├── prompts/                   # LLM prompt templates
+├── adapters/                  # Dataset adapters
+├── examples/                  # Public API quickstart
+├── tests/                     # Unit and integration tests
+├── experiments/               # Evaluation protocols, scripts and run artifacts
+├── docs/                      # Architecture, API, setup and evaluation reports
+├── main.py                    # CLI entrypoint
+└── run_hotpot.py               # Question-isolated HotpotQA diagnostic runner
+~~~
 
----
+## Tests and demos
 
-## 🧪 Testing
+Run the test suite:
 
-Run the deterministic test suite:
-```bash
-pytest
-```
-All unit, integration, and regression tests execute in seconds without live network calls.
+~~~bash
+python -m pytest -q
+~~~
 
----
+The tests include mocked/local component tests and integration checks. A passing test suite does not replace live evaluation with the configured Ollama models.
 
-## 📄 License
+An offline, precomputed walkthrough is available:
 
-This project is licensed under the [MIT License](LICENSE).
+~~~bash
+python experiments/demo/demo.py
+~~~
+
+To run the demo through the live engine instead, start Ollama and use:
+
+~~~bash
+python experiments/demo/demo.py --live
+~~~
+
+For a new live ingestion/query example, use:
+
+~~~bash
+python examples/quickstart.py
+~~~
+
+## Limitations and research directions
+
+- The default entity resolver is conservative and uses a top-ranked embedding candidate for its ambiguous verification path; candidate-generation misses can reduce recall.
+- The system does not implement general document-level coreference resolution. Pronouns and implicit references can therefore cause missing or incorrect graph edges.
+- LLM extraction and answer generation can still make errors. Schema, ontology, evidence-quote, and citation checks reduce some failure modes but do not prove semantic correctness.
+- Entity names can be ambiguous across contexts. Type constraints and contextual descriptions help, but homonyms remain a challenge.
+- The graph is held in process memory using igraph; this is not a distributed graph database.
+- Scanned PDFs without an embedded text layer require OCR before ingestion.
+- Local model inference is slower than hosted inference and depends on hardware, model version, context size, and Ollama settings.
+- Some comparative-reasoning heuristics are benchmark-sensitive and are disabled by default in the general configuration.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Installation](docs/INSTALLATION.md)
+- [Public API](docs/PUBLIC_API.md)
+- [Evaluation and reproducibility](docs/REPRODUCIBILITY.md)
+- [HotpotQA pilot report](docs/HOTPOTQA_EVALUATION.md)
+- [Model comparison](docs/MODEL_EVALUATION.md)
+- [Performance report](docs/PERFORMANCE_REPORT.md)
+- [Known limitations](docs/KNOWN_LIMITATIONS.md)
+
+## License
+
+Released under the MIT License; see [LICENSE](LICENSE).
