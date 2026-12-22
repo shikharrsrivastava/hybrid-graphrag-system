@@ -1,105 +1,85 @@
-# Known Limitations and Technical Assessment
+# Known Limitations and Research Directions
 
-This document provides a transparent, honest engineering assessment of the current design boundaries, performance trade-offs, and scaling limits of the **Hybrid GraphRAG Engine**.
+This page describes limitations visible in the current implementation and archived experiments. It distinguishes implemented safeguards from guarantees that have not been established.
 
----
+## 1. Entity resolution
 
-## 1. Local Inference Latency vs. Cloud APIs
+The default resolver is conservative, but it is not an exhaustive pairwise matcher.
 
-### Trade-off Overview
-Running entirely on local, cost-free model infrastructure via **Ollama** ensures absolute data privacy, zero API bills, and offline air-gapped readiness. However, local inference carries measurable latency costs on consumer hardware.
+- Name normalization and deterministic person-name/alias rules run before or alongside embedding-based candidate discovery.
+- Embedding similarity uses a top-ranked candidate rather than comparing every mention against every canonical entity.
+- The default candidate threshold is 0.82; the automatic merge threshold is 0.95.
+- Entity-type compatibility is required by default.
+- Ambiguous candidates in the configured similarity band can be verified with the local LLM.
 
-### Empirical Latency Profiles (Apple Silicon M2, 16 GB Unified Memory)
-| Model Size | Average Planning Latency | Average Generation Latency | Total Query Turnaround |
-| :--- | :--- | :--- | :--- |
-| **Gemma 3 4B (3.4 GB)** | 10–18 s | 20–35 s | 30–55 s |
-| **Qwen 2.5 7B (4.7 GB)** | 25–40 s | 50–85 s | 75–125 s |
-| *Cloud Frontier (e.g. Claude 3.5 Sonnet)* | *~1.5 s* | *~2.5 s* | *~4 s* |
+This design can yield high precision at the expense of recall. A true match can be missed if the correct candidate is not top-ranked, is filtered by type, falls below the candidate threshold, or is rejected by the verifier. Conversely, deterministic rules and automatic high-threshold merges can still make mistakes. The thresholds do not establish measured precision/recall; labelled pair or cluster evaluation is needed.
 
-### Mitigation & Guidance
-- For high-throughput automated batch evaluation or latency-critical applications, local 4B parameters represent the Pareto-optimal frontier between reasoning precision and execution speed.
-- The architecture is modular: cloud LLM endpoints (e.g., Anthropic, OpenAI, Google Gemini) can be plugged in by implementing the `OllamaLLMClient` protocol without modifying indexing or retrieval pipelines.
+**Research directions:** top-k candidate generation, blocking/candidate-recall analysis, calibrated decision policies, pairwise-to-cluster consistency, noisy-oracle evaluation, and cluster-level error analysis.
 
----
+## 2. Coreference and relation extraction
 
-## 2. Document Scale and Single-Node In-Memory Graphs
+The system does not implement general document-level coreference resolution. Sentences whose relation endpoints are pronouns or implicit references may fail endpoint/evidence validation or may not be connected to the intended canonical entity.
 
-### In-Memory Graph Representation (`igraph`)
-The graph engine represents knowledge graphs in-memory using C-based `igraph.Graph` data structures.
-- **Current Bound**: Tested up to ~50,000 entities and ~200,000 relationships per knowledge base on a 16 GB machine.
-- **Limitation**: Very large corporate knowledge graphs exceeding millions of nodes cannot reside entirely within single-process RAM.
-- **Future Direction**: Support distributed or disk-backed graph stores (e.g. Neo4j, Kùzu, or Memgraph) for enterprise-scale deployments exceeding $10^7$ edges.
+The extraction LLM can omit facts, reverse a relation, assign a wrong entity type, or select a semantically inappropriate relation. Pydantic schemas, evidence-quote checks, polarity handling, and ontology validation catch some structural or unsupported outputs, but cannot guarantee semantic correctness.
 
-### Vector Storage Scalability (`ChromaDB`)
-- The embedded ChromaDB vector store uses local HNSW indices.
-- While performant for corpora under 50,000 chunks, massive multi-tenant installations require dedicated vector database clusters (e.g., Qdrant, Milvus, or pgvector).
+Archived synthetic-KG audits document examples of pronoun-related missing edges, partial-name alias failures, and incorrectly typed or directed relations. These findings are corpus- and prompt-specific; see `experiments/synth_kg_fix/FINAL_REPORT.md` and `docs/REPRODUCIBILITY.md`.
 
----
+## 3. Graph construction and community detection
 
-## 3. Community Detection Granularity (Leiden)
+The knowledge graph is an in-memory directed `igraph` multigraph. It is not a distributed or disk-backed graph database. Large corpora may exceed practical single-process memory or build-time limits.
 
-### Resolution Sensitivity
-- The engine uses the Leiden community detection algorithm (`RBConfigurationVertexPartition` with `resolution=1.0` and fixed random `seed=42`).
-- On small document corpora (e.g. 10 candidate context documents, ~15–30 nodes), Leiden frequently identifies isolated singletons or tiny two-node communities.
-- **Implemented Optimization**: The engine employs a deterministic *singleton fast-path*, generating structured community summaries deterministically without invoking expensive LLM summarization calls for 1-node trivial communities.
-- For massive corpora, multi-level hierarchical Leiden clustering (recursive sub-community decomposition) should be tuned according to the corpus density.
+Leiden is applied to a separate undirected projection; the directed graph used for traversal remains unchanged. Projection weights count distinct source chunks supporting each unordered entity pair. Community quality and granularity depend on graph topology, edge weighting, resolution, and random seed. Small or sparse graphs may produce many singleton or tiny communities.
 
----
+Community summaries are LLM-generated for non-trivial communities. Their fidelity depends on extraction quality and the evidence supplied to the summarizer. A citation or provenance link to a supporting chunk is traceability, not a formal semantic entailment proof.
 
-## 4. Multi-Hop Graph Traversal Depth
+## 4. Retrieval and ranking
 
-### Combinatorial Explosion
-- Breadth-First Search (BFS) graph traversal is bounded by default to `max_hops=3`.
-- In dense multigraphs with high vertex degree (e.g., central entities connected to hundreds of attributes), unconstrained traversal beyond 3 hops leads to exponential vertex expansion:
-  $$\mathcal{O}(d^h) \quad \text{where } d = \text{average degree}, h = \text{hops}$$
-- **Constraint**: Multi-hop reasoning chains requiring more than 3 distinct hops must either be partitioned into sequential sub-queries or guided by explicit relationship path constraints from the `QueryPlan`.
+The current RRF implementation computes a score from graph rank and vector rank:
 
----
+$$
+RRF(d)=\frac{1}{k+r_g(d)}+\frac{1}{k+r_v(d)}
+$$
 
-## 5. Entity Disambiguation and Homonyms
+Community evidence is merged into the candidate set and retains community provenance, but the current reranker does not add an independent community-rank term. Therefore, the system should not be described as a symmetric three-way graph/vector/community RRF implementation.
 
-### Surface Form Ambiguity
-- The conservative entity resolution pipeline relies on a combination of surface normalization, honorific stripping, and dense embedding cosine similarity (threshold $\ge 0.82$).
-- **Limitation**: Entities sharing exact or near-identical surface names in distinct contexts (e.g. "Michael Jordan" the computer scientist vs. "Michael Jordan" the athlete) can be conflated if their source documents do not contain distinguishing contextual entity types.
-- **Mitigation**: Domain ontologies (`DomainOntology`) enforce expected entity type constraints (e.g. `PERSON`, `ORGANIZATION`, `LOCATION`), preventing invalid cross-type merges.
+Graph retrieval depends on query planning and seed resolution. A missing or incorrect seed can prevent useful graph traversal. Traversal is bounded by the configured maximum hop count (default 3), and strict relationship-path constraints can limit paths that would otherwise be useful.
 
----
+Optional provenance expansion, document-title discovery, and entity-description discovery are configuration-controlled and disabled by default in the base configuration. Their effects should be evaluated separately rather than assumed to improve retrieval.
 
-## 6. Document Format Support
+## 5. Answer generation and grounding
 
-- The core pipeline supports native text, Markdown, and digital PDF documents via `pypdf`.
-- **Limitation**: Scanned PDFs containing only bitmap images without an embedded text layer are flagged with `is_scanned=True` and skipped during chunking. Optical Character Recognition (OCR) must be run prior to ingestion.
+The answer generator uses retrieved context and returns structured fields such as answer, canonical answer, abstention metadata, and cited chunk IDs. The system validates that citations refer to available source chunks, but citation validity alone does not prove that the answer statement is entailed by the cited text.
 
----
+LLM outputs may be incomplete, incorrect, or malformed. Temperature zero does not make model inference fully deterministic across model builds, runtime versions, hardware, or prompt changes. Abstention behaviour also depends on the retrieved context and generation instructions.
 
-## 7. Comparative Reasoning Mode and Benchmark Specialization
+The comparative-reasoning heuristics are benchmark-sensitive. The default `comparative_reasoning_mode` is `off`; enabling `enforce` should be done only after evaluating the heuristics on the target domain.
 
-- The system configuration parameter `comparative_reasoning_mode` defaults to `"off"`.
-- In `"off"` mode, the engine passes the LLM's grounded generation output directly through without enforcing deterministic post-processing overrides, making it safe for general enterprise domains and custom corpora.
-- When explicitly set to `"enforce"`, the engine engages deterministic attribute evaluation heuristics (such as demonym normalization, location granularity checking between neighborhoods and cities, and occupational specializations such as 'opera composer'). These heuristics were specialized to achieve optimal accuracy on the HotpotQA development set (where 100% pilot accuracy was achieved).
-- Because these rules contain benchmark-tuned regex patterns and assumptions (e.g. nationality/location categorizations tailored to HotpotQA dev-set entity pairs), `"off"` is the production default to prevent unexpected overrides on non-HotpotQA corpora.
+## 6. Documents and modalities
 
----
+The ingestion pipeline supports digital PDFs with extractable text, Markdown, and plain-text files. Image-only/scanned PDFs require OCR before ingestion. The current pipeline is text-centric and does not provide native image understanding, table-layout reasoning, or multimodal document grounding.
 
-## 8. Roadmap & Planned Improvements
+## 7. Local inference and deployment
 
-1. **Pluggable Cloud LLM Adapters**: Native litellm / async client support for hybrid local/cloud routing.
-2. **Dynamic Context Chunk Compaction**: Sub-chunk token compression to fit larger multi-hop evidence graphs into smaller context windows.
-3. **Kùzu / Neo4j Graph Backend Integration**: Optional persistent disk-backed graph engine alongside in-memory igraph.
-4. **Active Disambiguation Feedback Loop**: Interactive clarification prompts when seed entity resolution encounters tied candidate entities.
+The default configuration uses Ollama at `http://localhost:11434`, Gemma 3 4B, and EmbeddingGemma. Local inference avoids sending source documents to a hosted model provider when the service is kept local, but the repository does not itself certify host security, endpoint exposure, disk encryption, or access control.
 
----
+Latency and memory use vary with prompt size, model versions, quantization, context length, warm-up state, and hardware. Historical M2 measurements in `docs/PERFORMANCE_REPORT.md` are observations from particular runs, not service-level guarantees.
 
-## 9. Synthetic-KG Audit Findings (added 2026-11-16)
+The repository currently has dependency version ranges but no fully pinned lockfile, and model tags such as `latest` are not immutable experiment identifiers. Reproducible work should capture package versions, Ollama version, model digests, Git commit, config snapshot, and dataset hashes.
 
-Evidence: `experiments/synth_kg_fix/` (Phase 0 re-verification, Phase 2 dev evaluation on seed 7, Phase 3 fresh-seed run).
+## 8. Evaluation limitations
 
-- **No coreference step.** Sentences whose subject is a pronoun ("They is an official organizational part of ...", "It is directly responsible for developing X") lose their relationship edge: the endpoint-in-evidence check rejects them (`REJECTED_ENDPOINT_NOT_IN_EVIDENCE`) or the model reverses the direction.
-- **Partial-name aliases are not resolved.** Seed queries such as "Zantonnax Division" for "Zantonnax Infrastructure Group", or "Haelenrix" for "Haelenrix Gateway", resolve to nothing when several entities could share the first token. Only initial + surname forms of person-like entities were added (5 of the 15 seed-7 alias questions remained unresolved after the fixes).
-- **Extraction errors create wrong KG edges that can reach answers.** The model sometimes types an employee as PRODUCT and emits `DEVELOPS` instead of `MANAGES`, or reverses an edge. Optional post-resolution re-validation removes such edges only when the canonical type contradicts the ontology; it also removes links that were useful for traversal.
-- **New behaviour is config-controlled and off by default.** `resolution.merge_exact_name_across_types`, `resolution.revalidate_relationships_after_resolution`, `resolution.enable_initial_surname_person_merge` (all `false` in `configs/default.yaml`; enabled only in `configs/domains/company.yaml`) and `prompt_versions.relationship_extraction_version` (`v1.0` default; `v1.1` adds a multi-relation instruction and was not enabled because it did not pass its dev rule). The enabling decisions were made on dev data (seed 7).
-- **`graph_context_mode`:** the boolean `false` still sends the legacy "Supporting Graph Traversal Paths" block, whose `GRAPH_EDGE_PROVENANCE: ...` marker text appears in generated answers (17 of 480 answers in the seed-7 runs). Use the string `"off"` (no graph block, community summaries kept) or `"none"` (no graph and no community text) to avoid it.
-- **Person-name matching** accepts initial + surname for every ontology (`person_names_compatible`), so "J. Smith" now matches "John Smith" in seed retrieval for PERSON ontologies too.
-- **Hardcoded literal remaining:** `"PROJECT"` in `src/resolution/entity_resolver.py` (fallback generic-descriptor list) is still a domain-specific entity-type literal.
-- **Prompt-version labels:** the older metadata key `prompt_versions.relationship_extraction` (default "v1.1") does not select a file; the file is selected by `relationship_extraction_version`, whose "v1.0" is the file the old label calls "v1.1".
-- **Seed-7 benchmark issues** (`experiments/synth_kg/`): 14 of the 15 alias strings in the alias questions occur in no document (they test query-time resolution only); 28 of 32 "managed_client" unanswerable evaluations are near-answerable because the corpus states "serves" (figure from the earlier audit, not re-verified in the 2026-11-16 re-verification); the original "validated path exists" flag is an undirected, untyped reachability test and was unreliable (it is satisfied through shared client or department hubs without any gold edge); the audit script `synth_kg_audit/followup/part_c_alias_audit.py` contains invented names for Q_0091 and Q_0094.
+The archived HotpotQA V3 pilot covers nine independent questions plus a separate reused regression-control question. The nine-question V3 result is useful engineering evidence, not a statistically robust estimate of full HotpotQA performance. V1/V2/V3 are successive iterations on the same small sample, so V3 reflects development on that sample.
+
+The controlled Gemma-versus-Qwen result uses frozen evidence and evaluates answer generation; it does not compare end-to-end extraction, planning, or retrieval quality.
+
+Synthetic-KG experiments use generated corpora and carefully scoped protocols. Development and fresh-seed results must be kept separate. Consult each `PROTOCOL.md` and its associated report before quoting a result. A synthetic corpus can isolate failure modes but does not, by itself, establish performance on naturally occurring enterprise documents.
+
+## 9. Priority research directions
+
+1. Measure candidate-generation recall@k separately from entity-verifier precision/recall.
+2. Evaluate pairwise decisions and final clusters, including false-merge propagation and cluster purity.
+3. Add coreference-aware extraction or a document-level entity linking stage.
+4. Compare the current resolver with blocking, top-k verification, and cluster-consistency methods.
+5. Evaluate graph contributions against strong graph-free retrieval baselines on held-out natural corpora.
+6. Add a community-rank-aware fusion strategy and test it against the current implementation.
+7. Establish a pinned environment and repeatable benchmark protocol with held-out confirmation sets.
